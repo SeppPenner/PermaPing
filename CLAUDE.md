@@ -1,0 +1,158 @@
+# Project rules for Claude
+
+## What this is
+
+PermaPing is a small Windows tray application that watches the internet connection. It pings
+`8.8.8.8` in an endless loop and shows the result as a tray icon plus a balloon tip whenever the
+state flips between connected and not connected. There is no window, no console output and no
+configuration, the tray icon is the entire user interface. The repository ships an Inno Setup
+installer, it is **not** published as a NuGet package.
+
+One solution `src/PermaPing.sln` with exactly one project:
+
+- `src/PermaPing/PermaPing.csproj`, `OutputType` `WinExe`, `UseWindowsForms`, the whole
+  application.
+
+Layout inside `src/PermaPing`:
+
+- `Program.cs`: `Main` with `[STAThread]`, enables visual styles and runs `EmptyForm`.
+- `EmptyForm.cs` plus `EmptyForm.Designer.cs`: the invisible main form that owns the `NotifyIcon`
+  and the `BackgroundWorker`. `Initialize` sets the window state, the title, the tray icon and the
+  worker, in that order. `Ping` runs the loop, `AnalyzeState` decides whether the icon has to
+  change, `SetIconSuccess` and `SetIconFail` do the change. Keep new logic in that shape.
+- `PingState.cs`: the enum with `Success` and `Fail`.
+- `Properties/Resources.resx` plus `Resources.Designer.cs`: the five strings and the two icon
+  references. `Properties/Settings.settings` plus `Settings.Designer.cs`: generated, empty, unused.
+- `Connected.ico`, `NotConnected.ico`, `Wifi.ico`: the tray icons for both states and the
+  application icon. `Wifi.ico` is only the `ApplicationIcon`, it never reaches the tray.
+- `License.txt`: copied to the output directory, the installer reads it as its `LicenseFile`.
+- `GlobalUsings.cs`: all usings of the project.
+
+`Setup` holds the installer: `PermaPing-Setup.iss` (Inno Setup script),
+`build-setup-files.bat` (cleans, publishes, deletes the `*.pdb`) and the tracked
+`PermaPing-Setup.exe`.
+
+Repository root: `README.md` (the only user documentation), `Changelog.md`, `License.txt` (MIT),
+`.gitignore` and `.gitattributes`. There is no `Updating.md`, no `HowToUse.md` and no screenshots.
+
+## Build
+
+```powershell
+dotnet build src/PermaPing.sln
+```
+
+- Single target framework `net9.0-windows` in the project, no multi-targeting.
+  `RuntimeIdentifiers` is `win-x64`.
+- All build properties live directly in `src/PermaPing/PermaPing.csproj`. There is **no**
+  `Directory.Build.props` in this repository.
+- `TreatWarningsAsErrors` is enabled, so every warning breaks the build, NuGet warnings (`NU****`)
+  from restore included. A clean build reports zero warnings, keep it that way.
+- `NU1803` (HTTP source usage during restore) is the one warning suppressed via `NoWarn`. Fix
+  warnings instead of extending that list. `NuGetAudit` and `NuGetAuditMode=all` are on, so a
+  vulnerable transitive package fails the build too.
+- Versions come from GitVersion.MsBuild out of the git tags, for example `1.0.8-1` for the first
+  commit after tag `1.0.7`. Never edit a version property or an assembly version by hand.
+- Restore needs nuget.org. If a private feed is configured globally on the machine and answers 404
+  for public packages, restore fails with `NU1301`. Then build with an explicit source:
+  `dotnet build src/PermaPing.sln --source https://api.nuget.org/v3/index.json`.
+- There is no test project. A behaviour change is verified by running the published executable and
+  watching the tray icon, not by stdout, because the application writes nothing to stdout and shows
+  no window.
+
+## Code conventions
+
+Follow the surrounding code, it is consistent in every hand written file:
+
+- File header comment block with `<copyright file="..." company="Hämmer Electronics">` and a
+  `<summary>`, then the file-scoped namespace.
+- XML doc comments on every type and every member, private members included, no exceptions.
+- `Nullable`, `ImplicitUsings` and `LangVersion latest` are enabled.
+- New `using` directives go into `GlobalUsings.cs`, inside the existing `#pragma warning disable
+  IDE0065` block, never at the top of a file. The editorconfig requires usings inside the namespace
+  (`csharp_using_directive_placement=inside_namespace:warning`), which global usings cannot satisfy,
+  that is what the pragma is for. Do not add other pragmas. The comment text in that block is German
+  because Visual Studio generated it, leave it alone.
+- Fields, properties, methods and events are always accessed with `this.` qualification
+  (`dotnet_style_qualification_for_*` at severity `warning`).
+- `src/.editorconfig` also enforces braces everywhere, no multiple blank lines, four spaces, CRLF,
+  UTF-8, file scoped namespaces, `System` usings sorted first and `IDE0005` as warning. Analyzer
+  warnings are fixed, not silenced.
+- The generated files `Properties/Resources.Designer.cs`, `Properties/Settings.Designer.cs` and
+  `EmptyForm.Designer.cs` follow none of this. They carry German generator comments and block
+  scoped namespaces. Leave them alone, they are regenerated by Visual Studio.
+
+## Known quirks
+
+Do not silently "clean up" these, they are existing behaviour:
+
+- **The form is never shown.** `EmptyForm.SetVisibleCore` ignores its `value` parameter and always
+  calls `base.SetVisibleCore(false)`, `Initialize` additionally sets `FormWindowState.Minimized`.
+  That is the whole trick behind the tray only application. `LoadTitle` still sets a window title
+  that nobody can see, it only shows up in tools like the task manager.
+- **The resource classes live in the namespace `Properties`**, not in `PermaPing.Properties`.
+  That is why `GlobalUsings.cs` contains the bare `global using Properties;`. It looks like a
+  mistake and is not one, the generated `Resources.Designer.cs` declares exactly that namespace and
+  its `ResourceManager` is constructed with the base name `Properties.Resources`.
+- **The resource strings are German**, the code around them is English. There is no localization
+  mechanism, no satellite assembly and no second `.resx`, the German text is what every user sees.
+- **`Settings.Designer.cs` is empty and unused.** The generated `Settings` class has nothing but its
+  `Default` instance, no setting is defined and nothing reads it. It stays because Visual Studio
+  regenerates it from `Settings.settings`.
+- **The ping target is hard coded.** `8.8.8.8` sits directly in `EmptyForm.Ping`, it is neither a
+  setting nor a resource.
+- **`AnalyzeState` reacts to changes only.** It returns early when the new state equals the current
+  one, so a balloon tip appears at the flip and never repeats. `PingState.Success` is the default
+  enum value, so the initial state matches the connected icon that `InitializeTrayIcon` sets.
+- **The tracked installer.** `.gitignore` contains `*.exe`, `Setup/PermaPing-Setup.exe` is tracked
+  anyway. It was added with `git add -f` and has to be added that way after every rebuild.
+- **AppVeyor badge without CI in the repository.** `README.md` links an AppVeyor build that is
+  configured outside of this repository. There is no `.github` folder and no pipeline file here.
+- **`MyAppURL` in the installer script** points at `www.softwareload24.de.tl`, an address that is no
+  longer maintained. It ends up in the start menu as a "program on the web" link. Left as it is.
+- **`src/PermaPing.sln.DotSettings`** is tracked and holds nothing but a ReSharper user dictionary
+  (`H_00E4mmer`, `Perma`). Leave it alone.
+- **`.gitattributes` sets `* text=auto`** and every rule of the Visual Studio template below it is
+  commented out. Git decides by heuristic whether a file is binary. Any new binary file that must
+  not be normalized needs its own rule.
+- **The Inno Setup quick launch task** is limited to `OnlyBelowVersion: 0,6.1`, so it never triggers
+  on a supported Windows. The icon it would create points into `{userappdata}`, which does not fit
+  an installer that writes to `{commonpf}`. Left as it is because it never runs.
+
+## Releasing
+
+1. Make the change.
+2. Add an entry at the top of `Changelog.md` in the existing format:
+   `* **Version 1.0.8.0 (2026-08-15)** : Short description.`
+3. Set `MyAppVersion` in `Setup/PermaPing-Setup.iss` to the same four part version.
+4. Commit that.
+5. Tag the commit with the plain version number, no `v` prefix (`1.0.8`, `1.0.7`, ...). The existing
+   tags are lightweight tags, create new ones the same way. **The tag has to exist before the
+   installer is built**, otherwise GitVersion burns a prerelease version such as
+   `1.0.8-2+Branch.master.Sha...` into the shipped executable.
+6. Run `Setup/build-setup-files.bat`, then compile `Setup/PermaPing-Setup.iss` with `ISCC.exe`.
+7. `git add -f Setup/PermaPing-Setup.exe`, commit it.
+8. Push the commits and the tag.
+
+The version in the `Changelog.md` has four parts (`1.0.8.0`), the tag has three (`1.0.8`).
+GitVersion turns the tag into the assembly version, so an untagged commit produces something like
+`1.0.8-1+Branch.master.Sha...`.
+
+## Git
+
+- **Never amend a commit.** No `git commit --amend`, not for a typo in the message, not to add a
+  forgotten file, not even when the commit is still local. Write a follow-up commit instead. The
+  release versions come from tags on exact commits, an amended commit leaves its tag pointing at a
+  commit that no longer exists in the branch.
+
+## Writing style
+
+- Commit messages are written **in English only**: short, precise subject line, explanatory body
+  when needed.
+- Code comments and comments in project files such as `.csproj` are **always English**, regardless
+  of the language used in the conversation. The German text in the generated files and in the
+  resources is the documented exception.
+- **No em dashes or en dashes** (`—`, `–`), neither in prose, commit messages, code comments nor
+  documentation. Use a regular hyphen, comma, colon, parentheses or a separate sentence.
+- German texts (documentation, chat replies) always use real umlauts and ß, never ASCII
+  transliterations such as `ae`, `oe`, `ue` or `ss`. Identifiers, file names and configuration keys
+  stay unchanged where umlauts are technically undesirable.
