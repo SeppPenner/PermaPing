@@ -8,19 +8,24 @@ state flips between connected and not connected. There is no window, no console 
 configuration, the tray icon is the entire user interface. The repository ships an Inno Setup
 installer, it is **not** published as a NuGet package.
 
-One solution `src/PermaPing.sln` with exactly one project:
+One solution `src/PermaPing.sln` with exactly two projects:
 
 - `src/PermaPing/PermaPing.csproj`, `OutputType` `WinExe`, `UseWindowsForms`, the whole
   application.
+- `src/PermaPing.Tests/PermaPing.Tests.csproj`, MSTest, added in version 1.0.8.0.
 
 Layout inside `src/PermaPing`:
 
 - `Program.cs`: `Main` with `[STAThread]`, enables visual styles and runs `EmptyForm`.
 - `EmptyForm.cs` plus `EmptyForm.Designer.cs`: the invisible main form that owns the `NotifyIcon`
-  and the `BackgroundWorker`. `Initialize` sets the window state, the title, the tray icon and the
-  worker, in that order. `Ping` runs the loop, `AnalyzeState` decides whether the icon has to
-  change, `SetIconSuccess` and `SetIconFail` do the change. Keep new logic in that shape.
+  and the ping timer. `Initialize` sets the window state, the title, the tray icon and the timer,
+  in that order. `OnPingTimerTick` drives one round, `PingOnceAsync` does the ping, `AnalyzeState`
+  decides whether the icon has to change, `SetIconSuccess` and `SetIconFail` do the change. Keep
+  new logic in that shape.
 - `PingState.cs`: the enum with `Success` and `Fail`.
+- `PingStateTracker.cs`: the state machine behind `AnalyzeState`. It holds the last known state,
+  maps an `IPStatus` to a `PingState` and reports whether a result is a change. It exists apart
+  from the form so that it can be tested without one.
 - `Properties/Resources.resx` plus `Resources.Designer.cs`: the five strings and the two icon
   references. `Properties/Settings.settings` plus `Settings.Designer.cs`: generated, empty, unused.
 - `Connected.ico`, `NotConnected.ico`, `Wifi.ico`: the tray icons for both states and the
@@ -28,8 +33,14 @@ Layout inside `src/PermaPing`:
 - `License.txt`: copied to the output directory, the installer reads it as its `LicenseFile`.
 - `GlobalUsings.cs`: all usings of the project.
 
+Layout inside `src/PermaPing.Tests`:
+
+- `PingStateTrackerTests.cs`: the start state, the suppression of repeated results, every flip
+  being reported and the mapping of the reply status including a missing reply.
+- `GlobalUsings.cs`: all usings of the test project.
+
 `Setup` holds the installer: `PermaPing-Setup.iss` (Inno Setup script),
-`build-setup-files.bat` (cleans, publishes, deletes the `*.pdb`) and the tracked
+`build-setup-files.bat` (cleans, publishes self contained, deletes the `*.pdb`) and the tracked
 `PermaPing-Setup.exe`.
 
 Repository root: `README.md` (the only user documentation), `Changelog.md`, `License.txt` (MIT),
@@ -41,23 +52,35 @@ Repository root: `README.md` (the only user documentation), `Changelog.md`, `Lic
 dotnet build src/PermaPing.sln
 ```
 
-- Single target framework `net9.0-windows` in the project, no multi-targeting.
-  `RuntimeIdentifiers` is `win-x64`.
-- All build properties live directly in `src/PermaPing/PermaPing.csproj`. There is **no**
-  `Directory.Build.props` in this repository.
+```powershell
+dotnet test src/PermaPing.sln
+```
+
+- Single target framework `net10.0-windows` in both projects, no multi-targeting.
+  `RuntimeIdentifiers` is `win-x64` in the application project. The test project has to target the
+  same Windows platform, because a project reference to a Windows Forms project demands it.
+- All build properties live directly in the two `.csproj` files and are duplicated there. There is
+  **no** `Directory.Build.props` in this repository.
 - `TreatWarningsAsErrors` is enabled, so every warning breaks the build, NuGet warnings (`NU****`)
   from restore included. A clean build reports zero warnings, keep it that way.
 - `NU1803` (HTTP source usage during restore) is the one warning suppressed via `NoWarn`. Fix
   warnings instead of extending that list. `NuGetAudit` and `NuGetAuditMode=all` are on, so a
   vulnerable transitive package fails the build too.
-- Versions come from GitVersion.MsBuild out of the git tags, for example `1.0.8-1` for the first
-  commit after tag `1.0.7`. Never edit a version property or an assembly version by hand.
+- Versions come from GitVersion.MsBuild out of the git tags, for example `1.0.9-1` for the first
+  commit after tag `1.0.8`. Never edit a version property or an assembly version by hand.
 - Restore needs nuget.org. If a private feed is configured globally on the machine and answers 404
   for public packages, restore fails with `NU1301`. Then build with an explicit source:
   `dotnet build src/PermaPing.sln --source https://api.nuget.org/v3/index.json`.
-- There is no test project. A behaviour change is verified by running the published executable and
-  watching the tray icon, not by stdout, because the application writes nothing to stdout and shows
-  no window.
+- Tests are MSTest, in the single test project `src/PermaPing.Tests`, which follows the same package
+  set as the sibling repositories: `Microsoft.NET.Test.Sdk`, `MSTest.TestAdapter`,
+  `MSTest.TestFramework`, `coverlet.collector` and `GitVersion.MsBuild`. `dotnet test` runs 13
+  tests, they need no network and no fixture outside the repository. Never claim a test run happened
+  without running it.
+- The tests only reach the state machine. Everything around it, the tray icon, the timer and the
+  ping itself, is verified by running the published executable. That run is worth the effort: the
+  application shows no window and writes nothing to stdout, so a crash on startup looks exactly like
+  a running application unless the process list is checked. Version 1.0.7.0 shipped in exactly that
+  state, see the quirk about the resource name below.
 
 ## Code conventions
 
@@ -89,22 +112,45 @@ Do not silently "clean up" these, they are existing behaviour:
   calls `base.SetVisibleCore(false)`, `Initialize` additionally sets `FormWindowState.Minimized`.
   That is the whole trick behind the tray only application. `LoadTitle` still sets a window title
   that nobody can see, it only shows up in tools like the task manager.
-- **The resource classes live in the namespace `Properties`**, not in `PermaPing.Properties`.
-  That is why `GlobalUsings.cs` contains the bare `global using Properties;`. It looks like a
-  mistake and is not one, the generated `Resources.Designer.cs` declares exactly that namespace and
-  its `ResourceManager` is constructed with the base name `Properties.Resources`.
+- **The resource base name has to match the embedded name.** `Resources.Designer.cs` builds its
+  `ResourceManager` from a hard coded string, and the SDK embeds `Properties/Resources.resx` under
+  `PermaPing.Properties.Resources.resources`. Until version 1.0.7.0 the designer file still carried
+  the namespace `Properties` and the base name `Properties.Resources` from the old project format,
+  so the very first resource access threw a `MissingManifestResourceException` and the application
+  died before the tray icon appeared. Both designer files use `PermaPing.Properties` now, which is
+  what the resx generator produces for this project. If the resx is ever regenerated, check that
+  string. `dotnet build` cannot catch this, only a run can.
 - **The resource strings are German**, the code around them is English. There is no localization
   mechanism, no satellite assembly and no second `.resx`, the German text is what every user sees.
 - **`Settings.Designer.cs` is empty and unused.** The generated `Settings` class has nothing but its
   `Default` instance, no setting is defined and nothing reads it. It stays because Visual Studio
   regenerates it from `Settings.settings`.
-- **The ping target is hard coded.** `8.8.8.8` sits directly in `EmptyForm.Ping`, it is neither a
-  setting nor a resource.
-- **`AnalyzeState` reacts to changes only.** It returns early when the new state equals the current
-  one, so a balloon tip appears at the flip and never repeats. `PingState.Success` is the default
-  enum value, so the initial state matches the connected icon that `InitializeTrayIcon` sets.
+- **The ping target and the intervals are hard coded.** `8.8.8.8`, the three second ping timeout and
+  the five second interval sit as constants in `EmptyForm`, they are neither a setting nor a
+  resource.
+- **The ping runs on the user interface thread on purpose.** `pingTimer` is a
+  `System.Windows.Forms.Timer`, so its tick arrives on that thread and the tray icon is never
+  touched from anywhere else. Nothing is blocked, because `PingOnceAsync` awaits
+  `SendPingAsync`. The timer is stopped for the duration of a ping and started again afterwards, so
+  a slow ping cannot pile up ticks. Do not turn this back into a `BackgroundWorker`, that was the
+  earlier version and it wrote to the `NotifyIcon` across threads.
+- **`PingOnceAsync` swallows `PingException` and `SocketException` by design.** A missing or broken
+  network lets the ping throw instead of returning a failed reply. That is exactly the case the
+  application has to report, so the exception becomes a failed ping and the loop keeps running. In
+  the `BackgroundWorker` version it ended the monitoring silently and the tray icon froze in its
+  last state.
+- **`AnalyzeState` reacts to changes only.** `PingStateTracker.Update` returns `false` when the new
+  state equals the current one, so a balloon tip appears at the flip and never repeats.
+  `PingState.Success` is the default enum value and the tracker starts there, so the initial state
+  matches the connected icon that `InitializeTrayIcon` sets.
+- **There is no way to quit the application.** The tray icon has no context menu and the form can
+  never be shown, so the process has to be killed from the task manager. `OnFormClosed` releases the
+  tray icon and the timer for the case that something does close the form, but that path is not
+  reachable through the user interface.
 - **The tracked installer.** `.gitignore` contains `*.exe`, `Setup/PermaPing-Setup.exe` is tracked
-  anyway. It was added with `git add -f` and has to be added that way after every rebuild.
+  anyway. It was added with `git add -f` and has to be added that way after every rebuild. Since
+  version 1.0.8.0 the publish is self contained, so the installer carries a whole Net runtime and
+  grows the repository by tens of megabytes per release.
 - **AppVeyor badge without CI in the repository.** `README.md` links an AppVeyor build that is
   configured outside of this repository. There is no `.github` folder and no pipeline file here.
 - **`MyAppURL` in the installer script** points at `www.softwareload24.de.tl`, an address that is no
@@ -122,20 +168,25 @@ Do not silently "clean up" these, they are existing behaviour:
 
 1. Make the change.
 2. Add an entry at the top of `Changelog.md` in the existing format:
-   `* **Version 1.0.8.0 (2026-08-15)** : Short description.`
+   `* **Version 1.0.9.0 (2026-09-01)** : Short description.`
 3. Set `MyAppVersion` in `Setup/PermaPing-Setup.iss` to the same four part version.
 4. Commit that.
-5. Tag the commit with the plain version number, no `v` prefix (`1.0.8`, `1.0.7`, ...). The existing
+5. Tag the commit with the plain version number, no `v` prefix (`1.0.9`, `1.0.8`, ...). The existing
    tags are lightweight tags, create new ones the same way. **The tag has to exist before the
    installer is built**, otherwise GitVersion burns a prerelease version such as
-   `1.0.8-2+Branch.master.Sha...` into the shipped executable.
+   `1.0.9-2+Branch.master.Sha...` into the shipped executable.
 6. Run `Setup/build-setup-files.bat`, then compile `Setup/PermaPing-Setup.iss` with `ISCC.exe`.
 7. `git add -f Setup/PermaPing-Setup.exe`, commit it.
 8. Push the commits and the tag.
 
-The version in the `Changelog.md` has four parts (`1.0.8.0`), the tag has three (`1.0.8`).
+The version in the `Changelog.md` has four parts (`1.0.9.0`), the tag has three (`1.0.9`).
 GitVersion turns the tag into the assembly version, so an untagged commit produces something like
-`1.0.8-1+Branch.master.Sha...`.
+`1.0.9-1+Branch.master.Sha...`.
+
+The batch file has to be started from the `Setup` folder, its `cd ..\src` is relative to the
+starting directory. In an environment with `NoDefaultCurrentDirectoryInExePath` set, cmd does not
+search the current directory, so the call is `call .\build-setup-files.bat` after a `cd /d` into
+`Setup`.
 
 ## Git
 
