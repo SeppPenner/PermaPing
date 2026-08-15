@@ -148,7 +148,8 @@ Do not silently "clean up" these, they are existing behaviour:
   tray icon and the timer for the case that something does close the form, but that path is not
   reachable through the user interface.
 - **The tracked installer.** `.gitignore` contains `*.exe`, `Setup/PermaPing-Setup.exe` is tracked
-  anyway. It was added with `git add -f` and has to be added that way after every rebuild. Since
+  anyway. It was added once with `git add -f`, a rebuild is picked up by a plain `git add` because
+  `.gitignore` does not apply to files that are already tracked. Since
   version 1.0.8.0 the publish is self contained, so the installer carries a whole Net runtime and
   grows the repository by tens of megabytes per release.
 - **AppVeyor badge without CI in the repository.** `README.md` links an AppVeyor build that is
@@ -161,8 +162,9 @@ Do not silently "clean up" these, they are existing behaviour:
   commented out. Git decides by heuristic whether a file is binary. Any new binary file that must
   not be normalized needs its own rule.
 - **The Inno Setup quick launch task** is limited to `OnlyBelowVersion: 0,6.1`, so it never triggers
-  on a supported Windows. The icon it would create points into `{userappdata}`, which does not fit
-  an installer that writes to `{commonpf}`. Left as it is because it never runs.
+  on a supported Windows. Its icon points into `{userappdata}`, which makes the compiler print the
+  `UsedUserAreasWarning` about `PrivilegesRequired` being `admin`. That warning is the only one the
+  compile produces, removing the task line would silence it. Left as it is because it never runs.
 
 ## Releasing
 
@@ -176,7 +178,7 @@ Do not silently "clean up" these, they are existing behaviour:
    installer is built**, otherwise GitVersion burns a prerelease version such as
    `1.0.9-2+Branch.master.Sha...` into the shipped executable.
 6. Run `Setup/build-setup-files.bat`, then compile `Setup/PermaPing-Setup.iss` with `ISCC.exe`.
-7. `git add -f Setup/PermaPing-Setup.exe`, commit it.
+7. `git add Setup/PermaPing-Setup.exe`, commit it.
 8. Push the commits and the tag.
 
 The version in the `Changelog.md` has four parts (`1.0.9.0`), the tag has three (`1.0.9`).
