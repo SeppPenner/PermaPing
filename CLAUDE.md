@@ -147,11 +147,11 @@ Do not silently "clean up" these, they are existing behaviour:
   never be shown, so the process has to be killed from the task manager. `OnFormClosed` releases the
   tray icon and the timer for the case that something does close the form, but that path is not
   reachable through the user interface.
-- **The tracked installer.** `.gitignore` contains `*.exe`, `Setup/PermaPing-Setup.exe` is tracked
-  anyway. It was added once with `git add -f`, a rebuild is picked up by a plain `git add` because
-  `.gitignore` does not apply to files that are already tracked. Since
-  version 1.0.8.0 the publish is self contained, so the installer carries a whole Net runtime and
-  grows the repository by tens of megabytes per release.
+- **The installer is not tracked any more.** `.gitignore` contains `*.exe`, and up to and including
+  1.0.8 `Setup/PermaPing-Setup.exe` was tracked anyway, added once with `git add -f` and then picked
+  up by a plain `git add`, because `.gitignore` does not apply to files that are already tracked.
+  Since version 1.0.8.0 the publish is self contained, so each of those copies carries a whole Net
+  runtime. It hangs on the GitHub release of its version tag now, do not add it back.
 - **AppVeyor badge without CI in the repository.** `README.md` links an AppVeyor build that is
   configured outside of this repository. There is no `.github` folder and no pipeline file here.
 - **`MyAppURL` in the installer script** points at `www.softwareload24.de.tl`, an address that is no
@@ -161,10 +161,10 @@ Do not silently "clean up" these, they are existing behaviour:
 - **`.gitattributes` sets `* text=auto`** and every rule of the Visual Studio template below it is
   commented out. Git decides by heuristic whether a file is binary. Any new binary file that must
   not be normalized needs its own rule.
-- **The Inno Setup quick launch task** is limited to `OnlyBelowVersion: 0,6.1`, so it never triggers
-  on a supported Windows. Its icon points into `{userappdata}`, which makes the compiler print the
-  `UsedUserAreasWarning` about `PrivilegesRequired` being `admin`. That warning is the only one the
-  compile produces, removing the task line would silence it. Left as it is because it never runs.
+- **The Inno Setup quick launch task is gone.** It was limited to `OnlyBelowVersion: 0,6.1`, so it
+  never triggered on a supported Windows, and its icon pointed into `{userappdata}`, which made the
+  compiler print the `UsedUserAreasWarning` about `PrivilegesRequired` being `admin`. That was the
+  only warning the compile produced, and it went away with those two lines. Keep it warning free.
 
 ## Releasing
 
@@ -178,8 +178,10 @@ Do not silently "clean up" these, they are existing behaviour:
    installer is built**, otherwise GitVersion burns a prerelease version such as
    `1.0.9-2+Branch.master.Sha...` into the shipped executable.
 6. Run `Setup/build-setup-files.bat`, then compile `Setup/PermaPing-Setup.iss` with `ISCC.exe`.
-7. `git add Setup/PermaPing-Setup.exe`, commit it.
-8. Push the commits and the tag.
+7. Push the commits and the tag.
+8. Attach `Setup/PermaPing-Setup.exe` to the GitHub release of that tag. **Never commit the
+   installer.** `Setup/` is the `OutputDir` of the Inno Setup script, so the file lands there during
+   the build and `.gitignore` covers it afterwards.
 
 The version in the `Changelog.md` has four parts (`1.0.9.0`), the tag has three (`1.0.9`).
 GitVersion turns the tag into the assembly version, so an untagged commit produces something like
@@ -189,6 +191,22 @@ The batch file has to be started from the `Setup` folder, its `cd ..\src` is rel
 starting directory. In an environment with `NoDefaultCurrentDirectoryInExePath` set, cmd does not
 search the current directory, so the call is `call .\build-setup-files.bat` after a `cd /d` into
 `Setup`.
+
+For step 8 there is no `gh` on this machine. The GitHub API does the job, with the token that
+`git push` already uses, so nothing has to be stored anywhere:
+
+```bash
+c=$(printf "protocol=https\nhost=github.com\n\n" | git credential fill)
+tok=$(printf "%s" "$c" | grep '^password=' | cut -d= -f2-)
+id=$(curl -s -X POST -H "Authorization: Bearer $tok" \
+  https://api.github.com/repos/SeppPenner/PermaPing/releases \
+  -d '{"tag_name":"1.0.9","name":"1.0.9"}' | grep -m1 '"id"' | tr -dc 0-9)
+curl -s -X POST -H "Authorization: Bearer $tok" -H "Content-Type: application/octet-stream" \
+  --data-binary @Setup/PermaPing-Setup.exe \
+  "https://uploads.github.com/repos/SeppPenner/PermaPing/releases/$id/assets?name=PermaPing-Setup.exe"
+```
+
+Never print that token, and never write it into a file.
 
 ## Git
 
