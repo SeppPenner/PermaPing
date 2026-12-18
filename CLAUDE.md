@@ -56,7 +56,7 @@ dotnet build src/PermaPing.sln
 dotnet test src/PermaPing.sln
 ```
 
-- Single target framework `net10.0-windows` in both projects, no multi-targeting.
+- Single target framework `net11.0-windows` in both projects, no multi-targeting.
   `RuntimeIdentifiers` is `win-x64` in the application project. The test project has to target the
   same Windows platform, because a project reference to a Windows Forms project demands it.
 - All build properties live directly in the two `.csproj` files and are duplicated there. There is
